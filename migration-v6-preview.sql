@@ -1,6 +1,5 @@
--- STAGING ONLY. Review and test before production. Existing records are not overwritten.
-begin;
-create schema if not exists uf_v6_private;
+-- Beta V6, nello stesso progetto. Solo nuovi oggetti.
+create schema uf_v6_private;
 revoke all on schema uf_v6_private from public,anon,authenticated;
 create table uf_v6_private.submissions (
  id uuid primary key default gen_random_uuid(),
@@ -31,13 +30,13 @@ create table uf_v6_private.ranking_preferences (rider_id uuid primary key refere
 alter table uf_v6_private.ranking_preferences enable row level security;
 create table uf_v6_private.photo_data (
  id uuid primary key default gen_random_uuid(),
- media_id uuid unique not null references public.media(id) on delete cascade,
+ spot_id uuid not null references uf_v6_private.submissions(id),
  data text not null
 );
 alter table uf_v6_private.photo_data enable row level security;
--- Guests have no rider profile. NULL author is deliberate, not an impersonation.
-alter table public.spots alter column author_id drop not null;
-alter table public.media alter column author_id drop not null;
+create index v6_photo_spot on uf_v6_private.photo_data(spot_id);
+create index v6_saved_trail on uf_v6_private.saved(trail_id);
+revoke all on all tables in schema uf_v6_private from public, anon, authenticated;
 
 create function uf_v6_private.valid_geometry(g jsonb) returns boolean language plpgsql immutable set search_path='' as $$
 declare s jsonb; p jsonb; n int:=0; e double precision;
@@ -80,22 +79,17 @@ begin
 exception when others then return false;
 end $$;
 
--- Existing read permissions continue unchanged. Public reads return a whitelist, not author UUIDs.
+-- Solo i tester attivi vedono i nuovi contributi della beta.
+revoke execute on all functions in schema uf_v6_private from public, anon, authenticated;
 create function public.v6_public_content() returns jsonb language sql stable security definer set search_path='' as $$
- select jsonb_build_object(
- 'spots',coalesce((select jsonb_agg(to_jsonb(s) order by s.created_at desc) from (select id,name,description,category,city,province,region,latitude,longitude,difficulty,status,created_at from public.spots where status='approved' order by created_at desc limit 5000) s),'[]'::jsonb),
- 'media',coalesce((select jsonb_agg(to_jsonb(m) order by m.created_at desc) from (select m.id,m.spot_id,m.media_type,m.media_url,m.caption,m.status,m.created_at,m.initial_spot_photo from public.media m where m.status='approved' and m.media_type='photo' and (m.spot_id is null or exists(select 1 from public.spots s where s.id=m.spot_id and s.status='approved')) order by m.created_at desc limit 5000) m),'[]'::jsonb));
+ with approved as (select id,payload,created_at from uf_v6_private.submissions where kind='spot' and status='approved' and public.is_active_rider())
+ select jsonb_build_object('spots',coalesce((select jsonb_agg(payload||jsonb_build_object('id',id,'v6',true,'status','approved') order by created_at desc) from approved),'[]'::jsonb),
+ 'media',coalesce((select jsonb_agg(jsonb_build_object('id',d.id,'spot_id',d.spot_id,'media_type','photo','media_url','v6:'||d.id,'v6',true,'status','approved','initial_spot_photo',true)) from uf_v6_private.photo_data d join approved a on a.id=d.spot_id),'[]'::jsonb));
 $$;
--- Make only approved photo objects eligible for temporary signed URLs.
-create function public.v6_public_photo_allowed(path text) returns boolean language sql stable security definer set search_path='' as $$
- select exists(select 1 from public.media m where m.media_url=path and m.media_type='photo' and m.status='approved' and m.author_id::text=split_part(path,'/',1) and (m.spot_id is null or exists(select 1 from public.spots s where s.id=m.spot_id and s.status='approved')));
-$$;
-create policy v6_approved_photo_read on storage.objects for select to anon,authenticated using(bucket_id='rider-photos' and public.v6_public_photo_allowed(name));
-
 create function public.v6_submit(request_id uuid,kind text,payload jsonb,photos text[]) returns uuid language plpgsql security definer set search_path='' as $$
 declare uid uuid:=auth.uid(); sid uuid; clean jsonb; k text:=kind; old uf_v6_private.submissions%rowtype;
 begin
- if uid is null or not (coalesce((auth.jwt()->>'is_anonymous')::boolean,false) or public.is_active_rider()) then raise exception 'Sessione non autorizzata'; end if;
+ if uid is null or public.is_active_rider() is not true then raise exception 'Sessione non autorizzata'; end if;
  if request_id is null or uf_v6_private.valid_payload(k,payload,photos) is not true then raise exception 'Proposta non valida'; end if;
  -- Serialize writes per identity. Enforce quotas even if client code is bypassed.
  perform pg_advisory_xact_lock(hashtextextended(uid::text,6));
@@ -109,7 +103,7 @@ begin
  elsif k='trail' then clean:=jsonb_build_object('name',trim(payload->>'name'),'category',payload->>'category','difficulty',coalesce(payload->>'difficulty',''),'segments',payload->'segments','source','Community','legal_access',true);
  else
   if payload->>'target_type'='trail' and not exists(select 1 from uf_v6_private.trails t where t.id=(payload->>'target')::uuid and t.active) then raise exception 'Percorso non disponibile'; end if;
-  if payload->>'target_type'='spot' and not exists(select 1 from public.spots s where s.id=(payload->>'target')::uuid and s.status='approved') then raise exception 'Spot non disponibile'; end if;
+  if payload->>'target_type'='spot' and not exists(select 1 from public.spots s where s.id=(payload->>'target')::uuid and s.status='approved') and not exists(select 1 from uf_v6_private.submissions s where s.id=(payload->>'target')::uuid and s.kind='spot' and s.status='approved') then raise exception 'Spot non disponibile'; end if;
   clean:=jsonb_build_object('reason',trim(payload->>'reason'),'target',payload->>'target','target_type',payload->>'target_type');
  end if;
  if exists(select 1 from uf_v6_private.submissions s where s.owner_id=uid and s.kind=k and s.payload=clean and s.photos= v6_submit.photos and s.status in ('pending','approved')) then raise exception 'Proposta già inviata'; end if;
@@ -119,25 +113,23 @@ end $$;
 
 create function public.v6_review_queue() returns jsonb language plpgsql stable security definer set search_path='' as $$
 begin
- if not public.is_admin() then raise exception 'Non autorizzato'; end if;
+ if public.is_admin() is not true then raise exception 'Non autorizzato'; end if;
  return coalesce((select jsonb_agg(to_jsonb(s) order by s.created_at) from (select id,kind,payload,photos,created_at,batch_id from uf_v6_private.submissions where status='pending' order by created_at limit 30) s),'[]'::jsonb);
 end $$;
 
 create function public.v6_decide(target uuid,decision text,why text,corrected_name text default '') returns void language plpgsql security definer set search_path='' as $$
-declare r uf_v6_private.submissions%rowtype; p jsonb; sid uuid; mid uuid; pid uuid; a text; rid uuid;
+declare r uf_v6_private.submissions%rowtype; p jsonb; sid uuid; a text;
 begin
- if not public.is_admin() or decision not in ('approved','rejected') or coalesce(length(trim(why)),0) not between 1 and 1000 or coalesce(length(corrected_name),0)>120 then raise exception 'Decisione non autorizzata o non valida'; end if;
+ if public.is_admin() is not true or decision is null or decision not in ('approved','rejected') or coalesce(length(trim(why)),0) not between 1 and 1000 or coalesce(length(corrected_name),0)>120 then raise exception 'Decisione non autorizzata o non valida'; end if;
  select * into r from uf_v6_private.submissions where id=target and status='pending' for update;
  if not found then raise exception 'Proposta non in attesa'; end if;
  p:=r.payload;
  if trim(coalesce(corrected_name,''))<>'' and r.kind<>'report' then p:=jsonb_set(p,'{name}',to_jsonb(trim(corrected_name))); end if;
- select id into rid from public.riders where id=r.owner_id and active;
+ 
  if decision='approved' and r.kind='spot' then
-  insert into public.spots(author_id,name,description,category,city,province,region,latitude,longitude,difficulty,status) values(rid,p->>'name',p->>'description',p->>'category',p->>'city',p->>'province',p->>'region',(p->>'latitude')::double precision,(p->>'longitude')::double precision,nullif(p->>'difficulty',''),'approved') returning id into sid;
+  sid:=r.id;
   foreach a in array r.photos loop
-   pid:=gen_random_uuid();
-   insert into public.media(author_id,spot_id,media_type,media_url,caption,status,initial_spot_photo) values(rid,sid,'photo','v6:'||pid,p->>'name','approved',true) returning id into mid;
-   insert into uf_v6_private.photo_data(id,media_id,data) values(pid,mid,a);
+   insert into uf_v6_private.photo_data(spot_id,data) values(sid,a);
   end loop;
  elsif decision='approved' and r.kind='trail' then
   insert into uf_v6_private.trails(submission_id,data) values(r.id,p) returning id into sid;
@@ -150,16 +142,16 @@ begin
 end $$;
 
 create function public.v6_photo(target uuid) returns text language sql stable security definer set search_path='' as $$
- select d.data from uf_v6_private.photo_data d join public.media m on m.id=d.media_id where d.id=target and m.status='approved' and exists(select 1 from public.spots s where s.id=m.spot_id and s.status='approved');
+ select d.data from uf_v6_private.photo_data d join uf_v6_private.submissions s on s.id=d.spot_id where d.id=target and s.status='approved' and public.is_active_rider();
 $$;
 create function public.v6_trails() returns jsonb language sql stable security definer set search_path='' as $$
- select coalesce(jsonb_agg(t.data||jsonb_build_object('id',t.id)),'[]'::jsonb) from (select id,data from uf_v6_private.trails where active limit 5000) t;
+ select coalesce(jsonb_agg(t.data||jsonb_build_object('id',t.id)),'[]'::jsonb) from (select id,data from uf_v6_private.trails where active and public.is_active_rider() limit 5000) t;
 $$;
 create function public.v6_import_osm(batch uuid,payload jsonb) returns boolean language plpgsql security definer set search_path='' as $$
 declare ext text; p jsonb; n int;
 begin
- if not public.is_admin() or batch is null then raise exception 'Non autorizzato'; end if;
- if payload->>'source'<>'OpenStreetMap' or payload->>'license'<>'ODbL-1.0' or coalesce(payload->>'external_id','') !~ '^way/[0-9]+$'
+ if public.is_admin() is not true or batch is null then raise exception 'Non autorizzato'; end if;
+ if payload->>'source' is distinct from 'OpenStreetMap' or payload->>'license' is distinct from 'ODbL-1.0' or coalesce(payload->>'external_id','') !~ '^way/[0-9]+$'
  or coalesce(payload->'tags'->>'mtb:scale','')='' or coalesce(payload->'tags'->>'access','') in ('private','no','customers','permit') or coalesce(payload->'tags'->>'bicycle','') in ('private','no','customers','permit') or coalesce(length(payload->>'name'),0) not between 1 and 120 or uf_v6_private.valid_geometry(payload->'segments') is not true or octet_length(payload::text)>1800000 then raise exception 'Estratto OSM non valido'; end if;
  ext:='osm:'||(payload->>'external_id');
  p:=jsonb_build_object('name',payload->>'name','category','Single track','difficulty','','segments',payload->'segments','source','OpenStreetMap','external_id',payload->>'external_id','license','ODbL-1.0','tags',payload->'tags','source_version',payload->'source_version','imported_at',now(),'area','Viterbo - da verificare');
@@ -170,25 +162,26 @@ begin
 end $$;
 create function public.v6_rollback_batch(batch uuid) returns void language plpgsql security definer set search_path='' as $$
 begin
- if not public.is_admin() or batch is null then raise exception 'Non autorizzato'; end if;
+ if public.is_admin() is not true or batch is null then raise exception 'Non autorizzato'; end if;
+ perform 1 from uf_v6_private.submissions s where s.batch_id=batch for update;
  update uf_v6_private.trails t set active=false where exists(select 1 from uf_v6_private.submissions s where s.id=t.submission_id and s.batch_id=batch and s.external_id like 'osm:%');
  update uf_v6_private.submissions s set status='withdrawn' where s.batch_id=batch and s.external_id like 'osm:%' and s.status in ('pending','approved');
  insert into public.moderation_log(moderator_id,content_type,content_id,decision,reason) values(auth.uid(),'v6_osm_batch',batch,'withdrawn','Annullamento lotto OSM');
 end $$;
 create function public.v6_save_trail(target uuid) returns void language plpgsql security definer set search_path='' as $$
 begin
- if not public.is_active_rider() or not exists(select 1 from uf_v6_private.trails t where t.id=target and t.active) then raise exception 'Non autorizzato'; end if;
+ if public.is_active_rider() is not true or not exists(select 1 from uf_v6_private.trails t where t.id=target and t.active) then raise exception 'Non autorizzato'; end if;
  insert into uf_v6_private.saved(rider_id,trail_id) values(auth.uid(),target) on conflict do nothing;
 end $$;
 create function public.v6_personal() returns jsonb language plpgsql stable security definer set search_path='' as $$
 begin
- if not public.is_active_rider() then raise exception 'Non autorizzato'; end if;
+ if public.is_active_rider() is not true then raise exception 'Non autorizzato'; end if;
  return jsonb_build_object('ranking_opt',coalesce((select enabled from uf_v6_private.ranking_preferences where rider_id=auth.uid()),false),'proposals',coalesce((select jsonb_agg(jsonb_build_object('name',coalesce(s.payload->>'name',s.kind),'status',s.status)) from uf_v6_private.submissions s where s.owner_id=auth.uid()),'[]'::jsonb),'saved',coalesce((select jsonb_agg(t.data||jsonb_build_object('id',t.id)) from uf_v6_private.saved s join uf_v6_private.trails t on t.id=s.trail_id where s.rider_id=auth.uid() and t.active),'[]'::jsonb));
 end $$;
 
 create function public.v6_set_ranking(enabled boolean) returns void language plpgsql security definer set search_path='' as $$
 begin
- if not public.is_active_rider() or enabled is null then raise exception 'Non autorizzato'; end if;
+ if public.is_active_rider() is not true or enabled is null then raise exception 'Non autorizzato'; end if;
  insert into uf_v6_private.ranking_preferences(rider_id,enabled) values(auth.uid(),enabled) on conflict(rider_id) do update set enabled=excluded.enabled;
 end $$;
 create function public.v6_ranking(scope text,territory text,monthly boolean) returns table(nickname text,flags bigint) language sql stable security definer set search_path='' as $$
@@ -196,7 +189,6 @@ create function public.v6_ranking(scope text,territory text,monthly boolean) ret
 $$;
 revoke all on function public.v6_set_ranking(boolean),public.v6_ranking(text,text,boolean) from public,anon,authenticated;
 grant execute on function public.v6_set_ranking(boolean),public.v6_ranking(text,text,boolean) to authenticated;
-revoke all on function public.v6_public_content(),public.v6_public_photo_allowed(text),public.v6_submit(uuid,text,jsonb,text[]),public.v6_review_queue(),public.v6_decide(uuid,text,text,text),public.v6_photo(uuid),public.v6_trails(),public.v6_import_osm(uuid,jsonb),public.v6_rollback_batch(uuid),public.v6_save_trail(uuid),public.v6_personal() from public,anon,authenticated;
-grant execute on function public.v6_public_content(),public.v6_public_photo_allowed(text),public.v6_photo(uuid),public.v6_trails() to anon,authenticated;
+revoke all on function public.v6_public_content(),public.v6_submit(uuid,text,jsonb,text[]),public.v6_review_queue(),public.v6_decide(uuid,text,text,text),public.v6_photo(uuid),public.v6_trails(),public.v6_import_osm(uuid,jsonb),public.v6_rollback_batch(uuid),public.v6_save_trail(uuid),public.v6_personal() from public,anon,authenticated;
+grant execute on function public.v6_public_content(),public.v6_photo(uuid),public.v6_trails() to authenticated;
 grant execute on function public.v6_submit(uuid,text,jsonb,text[]),public.v6_review_queue(),public.v6_decide(uuid,text,text,text),public.v6_import_osm(uuid,jsonb),public.v6_rollback_batch(uuid),public.v6_save_trail(uuid),public.v6_personal() to authenticated;
-commit;

@@ -23,7 +23,9 @@ async function captchaToken(host,required=false){
 }
 async function ensureContributor(){
  const {session}=await q(db.auth.getSession());
- if(session&&(session.user.is_anonymous||me?.active))return;
+ if(session&&me?.active&&session.user.id===me.id)return;
+ if(window.UF_V6_CONFIG.privateBeta)throw Error('Accedi di nuovo alla beta.');
+ if(session?.user.is_anonymous)return;
  const token=await captchaToken($('v6-captcha'),true);
  await q(db.auth.signInAnonymously({options:{captchaToken:token}}));
 }
@@ -63,6 +65,11 @@ if(admin){
  $('v6-import').onclick=run(async()=>{if(!confirm('Confermi provenienza OSM, licenza ODbL e revisione del territorio?'))return;$('v6-import').disabled=true;try{const batch=crypto.randomUUID();$('v6-batch').value=batch;let added=0;for(const t of osmRows){const res=await q(db.rpc('v6_import_osm',{batch,payload:{...t,category:'Single track'}}));if(res)added++;}$('v6-batch').value=batch;msg('Lotto '+batch+': '+added+' inseriti, '+(osmRows.length-added)+' duplicati.');await refresh()}finally{$('v6-import').disabled=false}});
  $('v6-rollback').onclick=run(async()=>{if(!confirm('Annullare esclusivamente i percorsi di questo lotto?'))return;await q(db.rpc('v6_rollback_batch',{batch:$('v6-batch').value.trim()}));await refresh();msg('Lotto annullato');});
 }else{
+ if(window.UF_V6_CONFIG.privateBeta){
+  $('guest-mode').hidden=true;
+  $('login').querySelector('h1').textContent='Accedi alla V6';
+  $('login').querySelector('p:not(.eyebrow)').textContent='Beta privata · Usa il tuo account Urban Freeride.';
+ }
  $('guest-mode').onclick=run(enterGuest);$('v6-login').onclick=()=>{$('phone').hidden=true;$('login').hidden=false;};
  $('magic-link').hidden=!window.UF_V6_CONFIG.emailLink;$('magic-link').onclick=run(async()=>{if(!$('email').reportValidity())return;await q(db.auth.signInWithOtp({email:$('email').value.trim(),options:{shouldCreateUser:false,captchaToken:await window.ufAuthCaptcha(),emailRedirectTo:new URL('./',location.href).href}}));msg('Se autorizzato riceverai un link.');});
  $('v6-ranking-opt').onchange=run(async()=>{await q(db.rpc('v6_set_ranking',{enabled:$('v6-ranking-opt').checked}));msg('Preferenza classifica salvata.')});

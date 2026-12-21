@@ -1,10 +1,11 @@
-# Urban Freeride V6 — anteprima di sviluppo
+# V6 · Beta privata sul progetto Supabase urban-freeride
 
-Base V5.3 del ramo main, commit 88b6ed2. La configurazione è volutamente vuota. Usare esclusivamente un ambiente isolato con dati sintetici.
+21 dicembre 2026. La V6 usa gli account e il database della V5.3. Solo i tester attivi possono consultare i dati. Il ramo main resta sulla V5.3. La sessione web della V6 è separata.
 
-1. Riprodurre schema, funzioni e bucket V5.3 su un progetto Supabase di prova. Il solo migration-v5.sql non contiene lo schema completo.
-2. Revisionare migration-v6-preview.sql e provarlo solo nel progetto di test. Non è stato eseguito sul database reale.
-3. Impostare stagingUrl e publishableKey in v6-config.js con URL e chiave pubblicabile del progetto di test. Per gli ospiti configurare anche accesso anonimo, Turnstile e turnstileSiteKey. Conservare tutti i segreti lato server.
-4. Servire il sito via HTTPS. Eseguire node tests/v6-geometry.cjs e, con Playwright e Chromium installati, node tests/v6-browser.cjs. Il secondo test simula i servizi esterni.
+La migrazione urban_freeride_v6_private_beta è già applicata. Non rieseguire lo script. Le nuove tabelle sono in uf_v6_private, con RLS attiva. Le RPC v6_* controllano l'accesso. Nessuna modifica alle tabelle e alle policy Storage della V5. Le decisioni di moderazione reali vengono registrate anche nel registro esistente. Su spot V6 le bandiere, i commenti, i like e le foto aggiuntive restano da integrare. Per gli spot V5 rimangono i controlli preesistenti.
 
-Prima del rilascio verificare permessi e privacy dei contenuti della beta, decodifica e ricodifica server delle immagini, classifica precedente, flussi di accesso e moderazione, importazione OSM e regressioni mobili. Rider Pass e importatore OSM sono parziali. Nessun lotto importato. Per annullare la prova ripristinare lo snapshot del database di test e il codice V5.3.
+Per provare il ramo servirlo via HTTPS con gli asset del repository. Usare un account già attivo, proporre un GPX privo di dati privati, controllare la coda in admin.html e verificare la traccia approvata sulla mappa. Evitare contenuti personali nelle prove. Prima dell'apertura pubblica occorrono revisione privacy, gestione consensi, ricodifica immagini server, protezioni antiabuso e test mobili. Il flusso ospite è disattivato. Non è stato effettuato alcun import reale.
+
+Verifiche SQL in tests/v6-db.sql. Il blocco annulla i propri record sintetici. Eseguire il test solo in ambiente controllato con un admin e un rider attivi. Il test browser con mock per la modalità ospite richiede Playwright e Chromium. Non sostituisce il collaudo da smartphone.
+
+Per sospendere le prove mantenere main sulla V5.3 e revocare EXECUTE sulle sole RPC v6_* ad authenticated. Conservare i dati V6 per la revisione, senza rimuovere tabelle o record V5.

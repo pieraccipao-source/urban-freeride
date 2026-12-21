@@ -1,4 +1,2 @@
-// Configuration for STAGING ONLY. Never put secrets here.
-// Set this public Turnstile site key only after enabling CAPTCHA and anonymous auth.
-// Empty means anonymous contribution is disabled safely.
-window.UF_V6_CONFIG={stagingUrl:'',publishableKey:'',turnstileSiteKey:'',emailLink:false};
+// Beta privata. Solo la chiave pubblicabile, mai credenziali server.
+window.UF_V6_CONFIG={stagingUrl:'https://mkfkhlwnuoacriytuill.supabase.co',publishableKey:'sb_publishable_HTMWG2SoCELXh0Xt0nn2hA_kef37OnU',privateBeta:true,turnstileSiteKey:'',emailLink:false};
