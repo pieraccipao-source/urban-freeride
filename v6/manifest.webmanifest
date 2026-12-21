@@ -1,0 +1,26 @@
+{
+  "name": "Urban Freeride V6 · Beta",
+  "short_name": "Freeride V6",
+  "description": "Scopri, pedala, conquista: spot e bandiere urbane",
+  "lang": "it",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "theme_color": "#090911",
+  "background_color": "#090911",
+  "icons": [
+    {
+      "src": "assets/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "assets/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ],
+  "scope": "./",
+  "id": "./index.html"
+}
