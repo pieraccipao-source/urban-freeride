@@ -1,14 +1,26 @@
 {
   "name": "Urban Freeride",
   "short_name": "Freeride",
-  "description": "Scopri, pedala, conquista: spot e bandiere urbane",
+  "description": "Spot e percorsi MTB della nostra community privata.",
   "lang": "it",
-  "start_url": "./index.html",
+  "start_url": "./",
   "display": "standalone",
   "theme_color": "#090911",
   "background_color": "#090911",
   "icons": [
-    {"src":"assets/icon-192.png","sizes":"192x192","type":"image/png","purpose":"any maskable"},
-    {"src":"assets/icon-512.png","sizes":"512x512","type":"image/png","purpose":"any maskable"}
-  ]
+    {
+      "src": "assets/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "assets/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ],
+  "scope": "./",
+  "id": "./index.html"
 }
