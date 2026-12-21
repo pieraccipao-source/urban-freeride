@@ -10,3 +10,10 @@
 #v6-captcha{margin:8px 0}
 #v6-osm-preview{max-height:300px;overflow:auto}
 #spot-form details{margin:10px 0}
+
+.publish-types{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin-bottom:12px}
+.publish-types button{padding:10px 4px}
+.publish-types [aria-pressed=true]{background:#42215e;border-color:#bd69f1}
+.park-pin{background:#ff9b48;border:3px solid white;color:#21132f;box-shadow:0 2px 6px #0006;display:grid;place-items:center;border-radius:50%;font:bold 14px sans-serif}
+#park-invite{margin-bottom:18px;border:1px solid #63438a;padding:14px;border-radius:12px}
+#park-invite button{color:#ffb36b}
